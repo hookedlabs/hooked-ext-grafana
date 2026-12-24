@@ -85,4 +85,22 @@ describe('grafana query results', () => {
     ].join('\n'));
     expect(readQueryResult('s1', '', 'toolu_q2', root).data.series).toHaveLength(2);
   });
+
+  it('reads show_query and gateway queries under every engine name, and ACP titles', () => {
+    const calls = {
+      pi: { name: 'hooked_show_query', input: { tool: 'loki', query: '{a="b"}' } },
+      vibe: { name: 'other', title: 'mcp_hooked.show_query', input: { tool: 'prometheus', query: 'up' } },
+      acpq: { name: 'other', title: 'mcp_gateway.grafana_query_prometheus', input: {}, result: JSON.stringify(matrix) },
+      none: { name: 'other', title: 'show_query', input: {} },
+    };
+    useQueryContext({ findSessionAny: () => ({ id: 's', file: '/x' }), engineForSession: () => ({ toolCall: (s, id) => calls[id] }) });
+    try {
+      expect(readQueryResult('s', '', 'pi')).toMatchObject({ tool: 'loki', data: null });
+      expect(readQueryResult('s', '', 'vibe')).toMatchObject({ tool: 'prometheus', data: null });
+      expect(readQueryResult('s', '', 'acpq').data.series).toHaveLength(2);
+      expect(readQueryResult('s', '', 'none')).toBeNull();
+    } finally {
+      useQueryContext({ findSessionAny, engineForSession });
+    }
+  });
 });

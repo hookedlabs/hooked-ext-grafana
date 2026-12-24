@@ -7,7 +7,10 @@ let ctx = null;
 export function useQueryContext(c) { ctx = c; }
 
 // Matched on the suffix: the same gateway is configured under different server names.
-export const QUERY_TOOL = /__grafana_query_(prometheus|loki)$/;
+export const QUERY_TOOL = /(?:__|[._])grafana_query_(prometheus|loki)$/;
+// hooked's show_query under any engine's name: Claude `mcp__hooked__`, pi `hooked_`, ACP agents
+// `mcp_hooked.` or `mcp_hooked_`.
+export const SHOW_QUERY = /^(?:mcp__hooked__|hooked_|mcp_hooked[._]|hooked\.)show_query$/;
 const MAX_LOG_LINES = 2000;
 
 // Labels shared by every series say nothing about which line is which, so they are dropped.
@@ -54,9 +57,11 @@ export function readQueryResult(sessionId, agentId, toolUseId, projectsDir) {
   const s = ctx.findSessionAny(sessionId, projectsDir);
   const eng = s?.file ? ctx.engineForSession(s) : null;
   const use = typeof eng?.toolCall === 'function' ? eng.toolCall(s, toolUseId, agentId || null) : null;
+  // An ACP agent records a kind as the name (`other`): its title carries the real one.
+  const names = use ? [use.name, use.title].filter((n) => typeof n === 'string') : [];
   // show_query carries only the query: the window runs it live.
-  if (use?.name === 'mcp__hooked__show_query') return { tool: use.input?.tool, input: use.input || {}, data: null };
-  const m = use && QUERY_TOOL.exec(use.name);
+  if (names.some((n) => SHOW_QUERY.test(n))) return { tool: use.input?.tool, input: use.input || {}, data: null };
+  const m = names.map((n) => QUERY_TOOL.exec(n)).find(Boolean);
   if (!m) return null;
   const text = use.result || '';
   let body;

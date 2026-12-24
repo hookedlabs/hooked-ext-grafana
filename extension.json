@@ -1,7 +1,7 @@
 {
   "id": "grafana",
   "label": "Grafana views",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 1,
   "description": "Prometheus and Loki queries drawn live in a floating window: show_query, and View on a Grafana query of a session.",
   "icon": "stats",
@@ -12,7 +12,7 @@
     },
     "toolChip": [
       {
-        "match": "__grafana_query_(prometheus|loki)$|^mcp__hooked__show_query$",
+        "match": "(__|[._])grafana_query_(prometheus|loki)$|^(mcp__hooked__|hooked_|mcp_hooked[._]|hooked[.])show_query$",
         "label": "View",
         "icon": "stats",
         "title": "Show the result in a floating window",
