@@ -1,46 +1,78 @@
 /*
- * The extension's routes, under /api/example. Each key is a path below that prefix ('' is the
- * prefix itself), each value maps HTTP methods to handlers. `ctx` is hooked's API for extensions
- * (hooked server/ext/context.js): ctx.json, ctx.fail, ctx.readJson, ctx.settings, ctx.hookedDir…
- *   GET  /api/example        the notes, as JSON (what the tool reads)
- *   GET  /api/example/view   the desktop page (server/view.js)
- *   POST /api/example/view   the page's buttons and form
- *   POST /api/example/note   the session menu action: a note pointing to that session
+ * /api/grafana routes.
+ *   show      POST { spec, launchKey } from the show_query tool: opens the window on every dashboard
+ *             (and the native apps' `showQuery` event).
+ *   query     POST spec → { data } (re-run through mcp-gateway), 401 { login } before a sign-in.
+ *   result    GET ?session=&agent=&id= → a Grafana query a session made, read from its transcript.
+ *   login     GET ?proto= → { url } to sign hooked in to mcp-gateway (OAuth, PKCE).
+ *   callback  GET, the OAuth redirect: an HTML page that closes itself.
+ *   status    GET → { connected, url }.
  */
-import { createStore } from './server/store.js';
-import { pageView, pageAction } from './server/view.js';
-import { addNote } from './lib/notes.js';
+import { useGatewayDir, runQuery, loginUrl, finishLogin, status } from './server/gateway.js';
+import { useQueryContext, readQueryResult } from './server/queryResult.js';
+
+const page = (msg) => new Response(
+  `<!doctype html><meta charset="utf-8"><title>hooked</title><body style="font:15px system-ui;padding:40px">${msg}</body>`,
+  { headers: { 'content-type': 'text/html; charset=utf-8' } });
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export default (ctx) => {
-  const base = createStore(ctx.hookedDir);
-  // Every write updates the count next to the page. `?.`: a hooked older than ctx.setBadge
-  // still loads the extension.
-  const store = { read: base.read, write: (notes) => { base.write(notes); ctx.setBadge?.({ count: notes.length }); } };
-  const greeting = () => ctx.settings()['example.greeting'] || 'Hello from an extension';
+  useGatewayDir(ctx.hookedDir);
+  useQueryContext(ctx);
+  const json = (data, status = 200) => ctx.json(data, { status });
   return {
-    '': {
-      GET: () => ctx.json({ notes: store.read() }),
+    show: {
+      async POST(request) {
+        const { spec, launchKey } = (await ctx.readJson(request)) || {};
+        if (!spec?.query || !spec?.datasource) return json({ error: 'datasource and query are required' }, 400);
+        const session = ctx.sessionIdForLaunchKey(launchKey);
+        ctx.broadcast('showQuery', { spec, session }); // the desktop and Android apps
+        ctx.openWindow({ spec, session }, { session });
+        return json({ ok: true });
+      },
     },
-    view: {
-      GET: () => ctx.json(pageView({ notes: store.read(), greeting: greeting() })),
-      POST: async (request) => {
+    query: {
+      async POST(request) {
         try {
-          return ctx.json(pageAction(await ctx.readJson(request), store));
+          return json({ data: await runQuery(await request.json()) });
         } catch (e) {
-          return ctx.json({ error: e.message || String(e) }, { status: e.code || 500 });
+          return json({ error: e.message || String(e), login: !!e.login }, e.login ? 401 : 502);
         }
       },
     },
-    note: {
-      POST: async (request) => {
-        const { sessionId } = (await ctx.readJson(request)) || {};
-        const notes = addNote(store.read(), `Note on session ${String(sessionId || '').slice(0, 8)}`);
-        notes[0].session = sessionId || null;
-        store.write(notes);
-        // A system notification in the apps; a click opens the page.
-        ctx.notify?.({ key: notes[0].id, title: 'Note added', body: notes[0].text, open: { view: '' } });
-        return ctx.json({ flash: 'Note added', open: { page: 'example' } });
+    result: {
+      GET(request) {
+        const q = new URL(request.url).searchParams;
+        const r = readQueryResult(q.get('session') || '', q.get('agent') || '', q.get('id') || '');
+        return r ? json(r) : json({ error: 'Query not found' }, 404);
       },
     },
+    login: {
+      async GET(request) {
+        // The callback goes back to where the dashboard is viewed from. adapter-node assumes https
+        // when ORIGIN is unset, so the browser says which protocol it uses; the host is the request's.
+        try {
+          const url = new URL(request.url);
+          const proto = url.searchParams.get('proto') === 'https' ? 'https' : 'http';
+          const host = request.headers.get('host') || url.host;
+          return json({ url: await loginUrl(`${proto}://${host}/api/grafana/callback`) });
+        } catch (e) {
+          return json({ error: e.message || String(e) }, 502);
+        }
+      },
+    },
+    callback: {
+      async GET(request) {
+        const q = new URL(request.url).searchParams;
+        if (q.get('error')) return page(`Sign-in refused: ${esc(q.get('error_description') || q.get('error'))}`);
+        try {
+          await finishLogin(q.get('state') || '', q.get('code') || '');
+          return page('hooked is connected to mcp-gateway. You can close this tab.<script>window.close()</script>');
+        } catch (e) {
+          return page(esc(e.message || String(e)));
+        }
+      },
+    },
+    status: { GET: () => json(status()) },
   };
 };
